@@ -32,6 +32,8 @@
     margin-bottom: 20px;
     font-size: 0.85rem;
     min-height: 34px;
+    text-align: center;
+    max-width: 640px;
   }
   .status.loading { background: #664d03; }
   .status.ready { background: #0f5132; }
@@ -44,23 +46,22 @@
     overflow: hidden;
     background: #000;
     box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+    aspect-ratio: 4 / 3;
   }
   video, canvas {
     display: block;
     width: 100%;
-    height: auto;
+    height: 100%;
+    object-fit: cover;
   }
-  canvas {
-    position: absolute;
-    top: 0;
-    left: 0;
-  }
+  canvas { position: absolute; top: 0; left: 0; }
   .controls {
     margin-top: 20px;
     display: flex;
     gap: 10px;
     flex-wrap: wrap;
     justify-content: center;
+    align-items: center;
   }
   button {
     padding: 10px 20px;
@@ -74,6 +75,7 @@
   }
   button:hover:not(:disabled) { background: #2563eb; }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
+  label { display: flex; align-items: center; gap: 6px; font-size: 0.9rem; cursor: pointer; }
   .info {
     margin-top: 20px;
     padding: 15px;
@@ -92,6 +94,7 @@
   }
   .stat { color: #8892b0; }
   .stat span { color: #fff; font-weight: bold; }
+  code { background: #1a2544; padding: 2px 6px; border-radius: 4px; font-size: 0.8rem; }
 </style>
 </head>
 <body>
@@ -99,7 +102,7 @@
 <h1>🎭 Riconoscimento Facciale</h1>
 <p class="subtitle">Modello Tiny (~190KB) · Elaborazione nel browser</p>
 
-<div id="status" class="status loading">Caricamento modello in corso...</div>
+<div id="status" class="status loading">Caricamento libreria...</div>
 
 <div class="video-wrapper">
   <video id="video" autoplay muted playsinline></video>
@@ -109,24 +112,20 @@
 <div class="controls">
   <button id="startBtn" disabled>▶ Avvia camera</button>
   <button id="stopBtn" disabled>⏸ Ferma</button>
-  <label style="display:flex; align-items:center; gap:6px; font-size:0.9rem;">
-    <input type="checkbox" id="landmarksToggle"> Landmarks
-  </label>
-  <label style="display:flex; align-items:center; gap:6px; font-size:0.9rem;">
-    <input type="checkbox" id="expressionsToggle"> Espressioni
-  </label>
+  <label><input type="checkbox" id="landmarksToggle"> Landmarks</label>
+  <label><input type="checkbox" id="expressionsToggle"> Espressioni</label>
 </div>
 
 <div class="info">
-  <strong>Come funziona:</strong> Usa <code>face-api.js</code> con il modello <code>TinyFaceDetector</code>, una CNN ottimizzata che gira interamente nel tuo browser via TensorFlow.js. Nessun dato viene inviato a server esterni.
+  <strong>Come funziona:</strong> Usa <code>@vladmandic/face-api</code> con il modello <code>TinyFaceDetector</code>, una CNN ottimizzata che gira interamente nel browser via TensorFlow.js.
   <div class="stats">
-    <div class="stat">Volti rilevati: <span id="faceCount">0</span></div>
+    <div class="stat">Volti: <span id="faceCount">0</span></div>
     <div class="stat">FPS: <span id="fps">0</span></div>
   </div>
 </div>
 
-<!-- face-api.js da CDN -->
-<script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+<!-- Fork vladmandic: include i pesi nel pacchetto npm -->
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
 
 <script>
   const video = document.getElementById('video');
@@ -139,8 +138,12 @@
   const faceCountEl = document.getElementById('faceCount');
   const fpsEl = document.getElementById('fps');
 
-  // I modelli sono ospitati sul repo ufficiale di face-api.js
-  const MODEL_URL = 'https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/weights';
+  // URL con fallback: prima npm (@vladmandic), poi GitHub raw
+  const MODEL_URLS = [
+    'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model',
+    'https://cdn.jsdelivr.net/gh/vladmandic/face-api/model',
+    'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js/weights'
+  ];
 
   let stream = null;
   let detectionLoop = null;
@@ -152,27 +155,43 @@
     statusEl.className = 'status ' + type;
   }
 
+  async function loadModelWithFallback(net, name) {
+    let lastError;
+    for (const url of MODEL_URLS) {
+      try {
+        setStatus(`Caricamento ${name}...`, 'loading');
+        await net.loadFromUri(url);
+        console.log(`✓ ${name} caricato da ${url}`);
+        return;
+      } catch (err) {
+        console.warn(`✗ ${name} fallito da ${url}:`, err.message);
+        lastError = err;
+      }
+    }
+    throw lastError;
+  }
+
   async function loadModels() {
     try {
-      setStatus('Caricamento modello Tiny Face Detector...', 'loading');
-      await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
-
-      setStatus('Caricamento landmarks e espressioni...', 'loading');
-      await faceapi.nets.faceLandmark68TinyNet.loadFromUri(MODEL_URL);
-      await faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL);
+      if (typeof faceapi === 'undefined') {
+        throw new Error('Libreria face-api non caricata');
+      }
+      await loadModelWithFallback(faceapi.nets.tinyFaceDetector, 'Tiny Face Detector');
+      await loadModelWithFallback(faceapi.nets.faceLandmark68TinyNet, 'Landmark 68 Tiny');
+      await loadModelWithFallback(faceapi.nets.faceExpressionNet, 'Face Expression');
 
       setStatus('✓ Modelli caricati. Premi "Avvia camera"', 'ready');
       startBtn.disabled = false;
     } catch (err) {
       console.error(err);
-      setStatus('❌ Errore nel caricamento dei modelli', 'error');
+      setStatus(`❌ Errore caricamento: ${err.message}`, 'error');
     }
   }
 
   async function startCamera() {
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 640, height: 480, facingMode: 'user' }
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
       });
       video.srcObject = stream;
 
@@ -187,7 +206,7 @@
       setStatus('🎥 Rilevamento attivo', 'ready');
     } catch (err) {
       console.error(err);
-      setStatus('❌ Impossibile accedere alla camera', 'error');
+      setStatus(`❌ Camera: ${err.message}`, 'error');
     }
   }
 
@@ -211,17 +230,16 @@
 
   async function detect() {
     const options = new faceapi.TinyFaceDetectorOptions({
-      inputSize: 320,      // più piccolo = più veloce
+      inputSize: 320,
       scoreThreshold: 0.5
     });
 
     let task = faceapi.detectAllFaces(video, options);
-    if (landmarksToggle.checked) task = task.withFaceLandmarks(true); // true = tiny landmarks
+    if (landmarksToggle.checked) task = task.withFaceLandmarks(true);
     if (expressionsToggle.checked) task = task.withFaceExpressions();
 
     const results = await task;
 
-    // Disegna risultati
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -236,7 +254,6 @@
 
     faceCountEl.textContent = results.length;
 
-    // FPS
     frameCount++;
     const now = performance.now();
     if (now - lastTime >= 1000) {
@@ -257,8 +274,7 @@
   startBtn.addEventListener('click', startCamera);
   stopBtn.addEventListener('click', stopCamera);
 
-  // Avvio
-  loadModels();
+  window.addEventListener('load', loadModels);
 </script>
 
 </body>
